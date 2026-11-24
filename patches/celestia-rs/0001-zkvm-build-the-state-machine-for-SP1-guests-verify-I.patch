@@ -1,0 +1,1504 @@
+From 834ea5b474b23089d87f25714ec3dada5ddadd65 Mon Sep 17 00:00:00 2001
+From: Ferret-san <31937514+Ferret-san@users.noreply.github.com>
+Date: Tue, 24 Nov 2026 03:46:29 +0000
+Subject: [PATCH] zkvm: build the state machine for SP1 guests, verify IAVL
+ node loads
+
+Co-authored-by: capy-ai[bot] <230910855+capy-ai[bot]@users.noreply.github.com>
+---
+ Cargo.lock                                    | 180 +++++++--
+ crates/tier-0-primitives/crypto/Cargo.toml    |  10 +-
+ crates/tier-0-primitives/crypto/src/lib.rs    |   1 +
+ .../tier-0-primitives/crypto/src/secp256k1.rs | 129 ++++--
+ .../tier-2-state-and-store/iavl/src/node.rs   |  22 +
+ .../tier-2-state-and-store/iavl/src/nodedb.rs |  62 ++-
+ .../iavl/tests/verified_loads.rs              |  86 ++++
+ .../multistore/examples/store_bench.rs        |   2 +
+ .../examples/store_bench_mainnet.rs           |   1 +
+ .../multistore/src/lib.rs                     |  17 +-
+ .../multistore/tests/persistence.rs           |   1 +
+ .../snapshots/src/lib.rs                      |   1 +
+ crates/tier-4-runtime/abci-server/Cargo.toml  |   4 +-
+ crates/tier-4-runtime/abci-server/src/lib.rs  |   5 +-
+ .../tier-4-runtime/abci-server/src/server.rs  | 379 +++++++++---------
+ 15 files changed, 652 insertions(+), 248 deletions(-)
+ create mode 100644 crates/tier-2-state-and-store/iavl/tests/verified_loads.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index abba09c..6beed1f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -635,6 +635,12 @@ version = "0.2.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4cbbc9d0964165b47557570cce6c952866c2678457aca742aafc9fb771d30270"
+ 
++[[package]]
++name = "base16ct"
++version = "0.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
++
+ [[package]]
+ name = "base16ct"
+ version = "1.0.0"
+@@ -1087,7 +1093,7 @@ dependencies = [
+  "http",
+  "hyper",
+  "hyper-util",
+- "k256",
++ "k256 0.14.0",
+  "lumina-utils",
+  "prost 0.14.6",
+  "rand 0.8.8",
+@@ -1127,7 +1133,7 @@ dependencies = [
+  "http-body",
+  "http-body-util",
+  "ics23",
+- "k256",
++ "k256 0.14.0",
+  "lumina-utils",
+  "prost 0.13.5",
+  "prost 0.14.6",
+@@ -1217,7 +1223,7 @@ dependencies = [
+  "hmac 0.12.1",
+  "ics23",
+  "if-watch",
+- "k256",
++ "k256 0.14.0",
+  "keyring",
+  "kvdb",
+  "libp2p",
+@@ -1287,7 +1293,7 @@ dependencies = [
+  "enum_dispatch",
+  "getrandom 0.2.17",
+  "getrandom 0.4.3",
+- "k256",
++ "k256 0.14.0",
+  "leopard-codec",
+  "lumina-utils",
+  "multihash",
+@@ -1715,13 +1721,26 @@ dependencies = [
+  "ed25519-consensus",
+  "hash",
+  "hex",
+- "k256",
++ "k256 0.13.4",
++ "k256 0.14.0",
+  "secp256k1",
+  "serde",
+  "serde_json",
+  "thiserror 2.0.21",
+ ]
+ 
++[[package]]
++name = "crypto-bigint"
++version = "0.5.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0dc92fb57ca44df6db8059111ab3af99a63d5d0f8375d9972e319a379c6bab76"
++dependencies = [
++ "generic-array",
++ "rand_core 0.6.4",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "crypto-bigint"
+ version = "0.7.9"
+@@ -2012,6 +2031,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+ dependencies = [
+  "block-buffer 0.10.4",
++ "const-oid 0.9.6",
+  "crypto-common 0.1.7",
+  "subtle",
+ ]
+@@ -2066,7 +2086,7 @@ dependencies = [
+  "ring",
+  "rkyv",
+  "rustls",
+- "sec1",
++ "sec1 0.8.1",
+  "sha1 0.10.7",
+  "sha2 0.10.9",
+  "thiserror 1.0.69",
+@@ -2094,6 +2114,20 @@ version = "1.0.20"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+ 
++[[package]]
++name = "ecdsa"
++version = "0.16.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ee27f32b5c5292967d2d4a9d7f1e0b0aed2c15daded5a60300e4abb9d8020bca"
++dependencies = [
++ "der 0.7.10",
++ "digest 0.10.7",
++ "elliptic-curve 0.13.8",
++ "rfc6979 0.4.0",
++ "signature 2.2.0",
++ "spki 0.7.3",
++]
++
+ [[package]]
+ name = "ecdsa"
+ version = "0.17.0"
+@@ -2102,8 +2136,8 @@ checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+ dependencies = [
+  "der 0.8.2",
+  "digest 0.11.3",
+- "elliptic-curve",
+- "rfc6979",
++ "elliptic-curve 0.14.2",
++ "rfc6979 0.6.0",
+  "signature 3.0.0",
+  "spki 0.8.1",
+  "zeroize",
+@@ -2173,24 +2207,43 @@ version = "1.19.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+ 
++[[package]]
++name = "elliptic-curve"
++version = "0.13.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
++dependencies = [
++ "base16ct 0.2.0",
++ "crypto-bigint 0.5.5",
++ "digest 0.10.7",
++ "ff 0.13.1",
++ "generic-array",
++ "group 0.13.0",
++ "pkcs8 0.10.2",
++ "rand_core 0.6.4",
++ "sec1 0.7.3",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "elliptic-curve"
+ version = "0.14.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0ad4496221fcfc21015fd8c0e26fcfab00504832dc0604f52acdd7bad2a8dc81"
+ dependencies = [
+- "base16ct",
+- "crypto-bigint",
++ "base16ct 1.0.0",
++ "crypto-bigint 0.7.9",
+  "crypto-common 0.2.2",
+  "digest 0.11.3",
+- "ff",
+- "group",
++ "ff 0.14.0",
++ "group 0.14.0",
+  "hkdf 0.13.0",
+  "hybrid-array",
+  "pem-rfc7468",
+  "pkcs8 0.11.0",
+  "rand_core 0.10.1",
+- "sec1",
++ "sec1 0.8.1",
+  "subtle",
+  "zeroize",
+ ]
+@@ -2317,6 +2370,16 @@ version = "2.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+ 
++[[package]]
++name = "ff"
++version = "0.13.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c0b50bfb653653f9ca9095b427bed08ab8d75a137839d9ad64eb11810d5b6393"
++dependencies = [
++ "rand_core 0.6.4",
++ "subtle",
++]
++
+ [[package]]
+ name = "ff"
+ version = "0.14.0"
+@@ -2558,7 +2621,7 @@ dependencies = [
+  "hex",
+  "http",
+  "ics23",
+- "k256",
++ "k256 0.14.0",
+  "keyring",
+  "legacy-amino",
+  "math",
+@@ -2605,6 +2668,7 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
+ dependencies = [
+  "typenum",
+  "version_check",
++ "zeroize",
+ ]
+ 
+ [[package]]
+@@ -2726,13 +2790,24 @@ version = "0.0.1"
+ name = "gostr"
+ version = "0.0.1"
+ 
++[[package]]
++name = "group"
++version = "0.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0f9ef7462f7c099f518d754361858f86d8a07af53ba9af0fe635bbccb151a63"
++dependencies = [
++ "ff 0.13.1",
++ "rand_core 0.6.4",
++ "subtle",
++]
++
+ [[package]]
+ name = "group"
+ version = "0.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7fd1a1c7a5206c5b7a3f5a0d7ccd3ff85d0c8f5133d62a02680255b0004af5f4"
+ dependencies = [
+- "ff",
++ "ff 0.14.0",
+  "rand_core 0.10.1",
+  "subtle",
+ ]
+@@ -3530,6 +3605,19 @@ dependencies = [
+  "wasm-bindgen",
+ ]
+ 
++[[package]]
++name = "k256"
++version = "0.13.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f6e3919bbaa2945715f0bb6d3934a173d1e9a59ac23767fbaaef277265a7411b"
++dependencies = [
++ "cfg-if",
++ "ecdsa 0.16.9",
++ "elliptic-curve 0.13.8",
++ "once_cell",
++ "sha2 0.10.9",
++]
++
+ [[package]]
+ name = "k256"
+ version = "0.14.0"
+@@ -3537,8 +3625,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
+ dependencies = [
+  "cpubits",
+- "ecdsa",
+- "elliptic-curve",
++ "ecdsa 0.17.0",
++ "elliptic-curve 0.14.2",
+  "primeorder",
+  "sha2 0.11.1",
+  "signature 3.0.0",
+@@ -3570,7 +3658,7 @@ dependencies = [
+  "encoding",
+  "hex",
+  "hmac 0.12.1",
+- "k256",
++ "k256 0.14.0",
+  "pbkdf2",
+  "prost 0.13.5",
+  "rand_core 0.6.4",
+@@ -4937,8 +5025,8 @@ version = "0.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
+ dependencies = [
+- "ecdsa",
+- "elliptic-curve",
++ "ecdsa 0.17.0",
++ "elliptic-curve 0.14.2",
+  "primefield",
+  "primeorder",
+  "sha2 0.11.1",
+@@ -4972,8 +5060,8 @@ version = "0.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
+ dependencies = [
+- "ecdsa",
+- "elliptic-curve",
++ "ecdsa 0.17.0",
++ "elliptic-curve 0.14.2",
+  "fiat-crypto 0.3.0",
+  "primefield",
+  "primeorder",
+@@ -5339,9 +5427,9 @@ version = "0.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4"
+ dependencies = [
+- "crypto-bigint",
++ "crypto-bigint 0.7.9",
+  "crypto-common 0.2.2",
+- "ff",
++ "ff 0.14.0",
+  "rand_core 0.10.1",
+  "subtle",
+  "zeroize",
+@@ -5353,7 +5441,7 @@ version = "0.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
+ dependencies = [
+- "elliptic-curve",
++ "elliptic-curve 0.14.2",
+  "once_cell",
+  "primefield",
+  "serdect",
+@@ -6042,13 +6130,23 @@ version = "0.7.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1e061d1b48cb8d38042de4ae0a7a6401009d6143dc80d2e2d6f31f0bdd6470c7"
+ 
++[[package]]
++name = "rfc6979"
++version = "0.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
++dependencies = [
++ "hmac 0.12.1",
++ "subtle",
++]
++
+ [[package]]
+ name = "rfc6979"
+ version = "0.6.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
+ dependencies = [
+- "crypto-bigint",
++ "crypto-bigint 0.7.9",
+  "hmac 0.13.0",
+ ]
+ 
+@@ -6405,13 +6503,27 @@ dependencies = [
+  "url",
+ ]
+ 
++[[package]]
++name = "sec1"
++version = "0.7.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
++dependencies = [
++ "base16ct 0.2.0",
++ "der 0.7.10",
++ "generic-array",
++ "pkcs8 0.10.2",
++ "subtle",
++ "zeroize",
++]
++
+ [[package]]
+ name = "sec1"
+ version = "0.8.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
+ dependencies = [
+- "base16ct",
++ "base16ct 1.0.0",
+  "ctutils",
+  "der 0.8.2",
+  "hybrid-array",
+@@ -6562,7 +6674,7 @@ version = "0.4.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
+ dependencies = [
+- "base16ct",
++ "base16ct 1.0.0",
+  "serde",
+ ]
+ 
+@@ -6697,6 +6809,10 @@ name = "signature"
+ version = "2.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
++dependencies = [
++ "digest 0.10.7",
++ "rand_core 0.6.4",
++]
+ 
+ [[package]]
+ name = "signature"
+@@ -7058,7 +7174,7 @@ dependencies = [
+  "ed25519-consensus",
+  "flex-error",
+  "futures",
+- "k256",
++ "k256 0.14.0",
+  "num-traits",
+  "once_cell",
+  "prost 0.14.6",
+@@ -8581,8 +8697,8 @@ version = "0.14.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "795ca18b3fdb5e62bf982199278341ddcf7ebf7d32e25e212ad05d496e95f6fa"
+ dependencies = [
+- "ff",
+- "group",
++ "ff 0.14.0",
++ "group 0.14.0",
+  "hybrid-array",
+  "primefield",
+ ]
+@@ -8843,7 +8959,7 @@ dependencies = [
+  "gostr",
+  "hash",
+  "hex",
+- "k256",
++ "k256 0.14.0",
+  "kvstore",
+  "math",
+  "prost 0.13.5",
+diff --git a/crates/tier-0-primitives/crypto/Cargo.toml b/crates/tier-0-primitives/crypto/Cargo.toml
+index 7c27ab7..5fc94b7 100644
+--- a/crates/tier-0-primitives/crypto/Cargo.toml
++++ b/crates/tier-0-primitives/crypto/Cargo.toml
+@@ -13,13 +13,19 @@ publish = false
+ workspace = true
+ 
+ [dependencies]
+-blst = "=0.3.14"
+ curve25519-dalek-ng = "4.1"
+ ed25519-consensus = { version = "2.1", default-features = false }
+ hash = { path = "../hash" }
++thiserror = "2"
++
++[target.'cfg(not(target_os = "zkvm"))'.dependencies]
++blst = "=0.3.14"
+ # libsecp256k1 (C, vendored): ~2.5x k256's verification speed (CheckTx).
+ secp256k1 = "0.31"
+-thiserror = "2"
++
++# SP1 guests: pure-Rust k256, which SP1 patches onto its secp256k1 precompiles.
++[target.'cfg(target_os = "zkvm")'.dependencies]
++k256-zkvm = { package = "k256", version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+ 
+ [dev-dependencies]
+ hex = "0.4"
+diff --git a/crates/tier-0-primitives/crypto/src/lib.rs b/crates/tier-0-primitives/crypto/src/lib.rs
+index de13a7e..8a44bef 100644
+--- a/crates/tier-0-primitives/crypto/src/lib.rs
++++ b/crates/tier-0-primitives/crypto/src/lib.rs
+@@ -7,6 +7,7 @@
+ #![warn(missing_docs)]
+ 
+ /// BLS12-381 signature helpers.
++#[cfg(not(target_os = "zkvm"))]
+ pub mod bls12381;
+ /// `CometBFT` Ed25519 consensus signature helpers.
+ pub mod ed25519;
+diff --git a/crates/tier-0-primitives/crypto/src/secp256k1.rs b/crates/tier-0-primitives/crypto/src/secp256k1.rs
+index 11015d4..c7d1f03 100644
+--- a/crates/tier-0-primitives/crypto/src/secp256k1.rs
++++ b/crates/tier-0-primitives/crypto/src/secp256k1.rs
+@@ -1,13 +1,7 @@
+ //! Cosmos SDK / CometBFT secp256k1 signature helpers (libsecp256k1).
+ 
+-use std::sync::LazyLock;
+-
+-use ::secp256k1::{All, Message, PublicKey, Secp256k1, SecretKey, ecdsa};
+ use hash::{ripemd160, sha256};
+ 
+-/// One libsecp256k1 context for signing and verification.
+-static CONTEXT: LazyLock<Secp256k1<All>> = LazyLock::new(Secp256k1::new);
+-
+ /// Size in bytes of a secp256k1 secret key.
+ pub const SECRET_KEY_LENGTH: usize = 32;
+ 
+@@ -76,25 +70,18 @@ pub fn secret_key_from_secret(secret: &[u8]) -> SecretKeyBytes {
+ 
+ /// Parse a raw 32-byte secp256k1 secret key (`0 < key < n`).
+ pub fn secret_key_from_bytes(bytes: &SecretKeyBytes) -> Result<SecretKeyBytes, Error> {
+-    SecretKey::from_byte_array(*bytes)
+-        .map(|_| *bytes)
+-        .map_err(|_| Error::InvalidSecretKey)
++    backend::public_key(bytes).map(|_| *bytes)
+ }
+ 
+ /// Derive the compressed secp256k1 public key for `secret_key`.
+ pub fn public_key_from_secret_key(secret_key: &SecretKeyBytes) -> Result<PublicKeyBytes, Error> {
+-    let secret_key =
+-        SecretKey::from_byte_array(*secret_key).map_err(|_| Error::InvalidSecretKey)?;
+-    Ok(PublicKey::from_secret_key(&CONTEXT, &secret_key).serialize())
++    backend::public_key(secret_key)
+ }
+ 
+ /// Sign SHA-256(`msg`): RFC 6979 nonce, lower-S, `r || s` (cosmos-sdk's
+ /// and CometBFT's `PrivKey.Sign`, decred `ecdsa.SignCompact`).
+ pub fn sign(secret_key: &SecretKeyBytes, msg: &[u8]) -> Result<SignatureBytes, Error> {
+-    let secret_key =
+-        SecretKey::from_byte_array(*secret_key).map_err(|_| Error::InvalidSecretKey)?;
+-    let message = Message::from_digest(sha256(msg));
+-    Ok(CONTEXT.sign_ecdsa(message, &secret_key).serialize_compact())
++    backend::sign(secret_key, &sha256(msg))
+ }
+ 
+ /// CometBFT's secp256k1 `PubKey.VerifySignature` (celestia-core v0.42.3
+@@ -151,16 +138,106 @@ pub fn verify_go(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+     if s > HALF_ORDER.as_slice() || r.iter().all(|&b| b == 0) || s.iter().all(|&b| b == 0) {
+         return false;
+     }
+-    let Ok(public_key) = PublicKey::from_slice(key) else {
+-        return false;
+-    };
+-    let Ok(signature) = ecdsa::Signature::from_compact(&compact) else {
+-        return false;
+-    };
+-    let message = Message::from_digest(*digest);
+-    CONTEXT
+-        .verify_ecdsa(message, &signature, &public_key)
+-        .is_ok()
++    backend::verify(key, digest, &compact)
++}
++
++/// libsecp256k1 on native targets.
++#[cfg(not(target_os = "zkvm"))]
++mod backend {
++    use std::sync::LazyLock;
++
++    use ::secp256k1::{All, Message, PublicKey, Secp256k1, SecretKey, ecdsa};
++
++    use super::{Error, PublicKeyBytes, SecretKeyBytes, SignatureBytes};
++
++    /// One libsecp256k1 context for signing and verification.
++    static CONTEXT: LazyLock<Secp256k1<All>> = LazyLock::new(Secp256k1::new);
++
++    pub(super) fn public_key(secret_key: &SecretKeyBytes) -> Result<PublicKeyBytes, Error> {
++        let secret_key =
++            SecretKey::from_byte_array(*secret_key).map_err(|_| Error::InvalidSecretKey)?;
++        Ok(PublicKey::from_secret_key(&CONTEXT, &secret_key).serialize())
++    }
++
++    pub(super) fn sign(
++        secret_key: &SecretKeyBytes,
++        digest: &[u8; 32],
++    ) -> Result<SignatureBytes, Error> {
++        let secret_key =
++            SecretKey::from_byte_array(*secret_key).map_err(|_| Error::InvalidSecretKey)?;
++        let message = Message::from_digest(*digest);
++        Ok(CONTEXT.sign_ecdsa(message, &secret_key).serialize_compact())
++    }
++
++    pub(super) fn verify(key: &[u8], digest: &[u8; 32], compact: &SignatureBytes) -> bool {
++        let Ok(public_key) = PublicKey::from_slice(key) else {
++            return false;
++        };
++        let Ok(signature) = ecdsa::Signature::from_compact(compact) else {
++            return false;
++        };
++        let message = Message::from_digest(*digest);
++        CONTEXT
++            .verify_ecdsa(message, &signature, &public_key)
++            .is_ok()
++    }
++}
++
++/// k256 in SP1 guests, where SP1's patched k256 runs on its secp256k1
++/// precompiles. It applies libsecp256k1's rules to the inputs
++/// [`verify_go_prehashed`] passes on (reduced, non-zero, low-S `r || s`).
++#[cfg(target_os = "zkvm")]
++mod backend {
++    use k256_zkvm::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
++    use k256_zkvm::ecdsa::{Signature, SigningKey, VerifyingKey};
++    use k256_zkvm::elliptic_curve::sec1::ToEncodedPoint;
++
++    use super::{Error, PUBLIC_KEY_LENGTH, PublicKeyBytes, SecretKeyBytes, SignatureBytes};
++
++    pub(super) fn public_key(secret_key: &SecretKeyBytes) -> Result<PublicKeyBytes, Error> {
++        let key = SigningKey::from_slice(secret_key).map_err(|_| Error::InvalidSecretKey)?;
++        let point = key.verifying_key().to_encoded_point(true);
++        let mut out = [0u8; PUBLIC_KEY_LENGTH];
++        out.copy_from_slice(point.as_bytes());
++        Ok(out)
++    }
++
++    pub(super) fn sign(
++        secret_key: &SecretKeyBytes,
++        digest: &[u8; 32],
++    ) -> Result<SignatureBytes, Error> {
++        let key = SigningKey::from_slice(secret_key).map_err(|_| Error::InvalidSecretKey)?;
++        let signature: Signature = key
++            .sign_prehash(digest)
++            .map_err(|_| Error::InvalidSecretKey)?;
++        let signature = signature.normalize_s().unwrap_or(signature);
++        Ok(signature.to_bytes().into())
++    }
++
++    /// libsecp256k1 accepts hybrid (`06` / `07`) keys whose prefix parity
++    /// matches `y`; k256 does not parse them, so they are checked and
++    /// rewritten as uncompressed (`04`) first.
++    pub(super) fn verify(key: &[u8], digest: &[u8; 32], compact: &SignatureBytes) -> bool {
++        let mut uncompressed = [0u8; 65];
++        let key = match key.first() {
++            Some(&(prefix @ (0x06 | 0x07))) if key.len() == 65 => {
++                if (key[64] & 1) != (prefix & 1) {
++                    return false;
++                }
++                uncompressed.copy_from_slice(key);
++                uncompressed[0] = 0x04;
++                &uncompressed[..]
++            }
++            _ => key,
++        };
++        let Ok(public_key) = VerifyingKey::from_sec1_bytes(key) else {
++            return false;
++        };
++        let Ok(signature) = Signature::from_slice(compact) else {
++            return false;
++        };
++        public_key.verify_prehash(digest, &signature).is_ok()
++    }
+ }
+ 
+ /// A 32-byte big-endian integer modulo `n` (decred
+diff --git a/crates/tier-2-state-and-store/iavl/src/node.rs b/crates/tier-2-state-and-store/iavl/src/node.rs
+index 693b7ad..0c34d42 100644
+--- a/crates/tier-2-state-and-store/iavl/src/node.rs
++++ b/crates/tier-2-state-and-store/iavl/src/node.rs
+@@ -165,6 +165,12 @@ pub fn hash_for(&self, version: Version) -> Hash {
+         if let Some(hash) = self.saved_hash() {
+             return hash;
+         }
++        self.recompute_hash(version)
++    }
++
++    /// The node's hash computed from its contents (and its children's
++    /// hashes), ignoring any saved hash.
++    pub fn recompute_hash(&self, version: Version) -> Hash {
+         match self {
+             Self::Leaf(leaf) => leaf_hash(version, &leaf.key, &leaf.value),
+             Self::Inner(inner) => inner_hash(
+@@ -302,6 +308,22 @@ pub(crate) fn read_ref(bytes: &[u8], nk: NodeKey) -> Result<StoredRef> {
+ }
+ 
+ /// Decodes a persisted node reached through `r`.
++/// The child node keys of an encoded inner node; `None` for a leaf or a
++/// legacy inner node, whose stored references carry their own hashes.
++pub(crate) fn inner_child_keys(bytes: &[u8]) -> Result<Option<(NodeKey, NodeKey)>> {
++    let mut cursor = Cursor { bytes, pos: 0 };
++    if cursor.byte()? != TAG_INNER {
++        return Ok(None);
++    }
++    cursor.dimensions()?;
++    cursor.hash()?;
++    cursor.byte_slice()?;
++    let left = cursor.node_key()?;
++    let right = cursor.node_key()?;
++    cursor.finish()?;
++    Ok(Some((left, right)))
++}
++
+ pub(crate) fn decode_node(
+     bytes: &[u8],
+     r: &StoredRef,
+diff --git a/crates/tier-2-state-and-store/iavl/src/nodedb.rs b/crates/tier-2-state-and-store/iavl/src/nodedb.rs
+index 7ab1e51..90e54a6 100644
+--- a/crates/tier-2-state-and-store/iavl/src/nodedb.rs
++++ b/crates/tier-2-state-and-store/iavl/src/nodedb.rs
+@@ -22,8 +22,10 @@
+ use kvdb::{KvBackend, WriteBatch};
+ use lru::LruCache;
+ 
+-use crate::node::{NODE_KEY_LEN, Node, NodeKey, StoredRef, decode_node, decode_root, read_ref};
+-use crate::{Error, Result, Version};
++use crate::node::{
++    NODE_KEY_LEN, Node, NodeKey, StoredRef, decode_node, decode_root, inner_child_keys, read_ref,
++};
++use crate::{Error, Result, Version, inner_hash};
+ 
+ const NODE: u8 = b'n';
+ const ROOT: u8 = b'r';
+@@ -131,6 +133,7 @@ pub struct NodeDb {
+     prefix: Vec<u8>,
+     cache: Arc<NodeCache>,
+     id: u64,
++    verify: bool,
+ }
+ 
+ impl fmt::Debug for NodeDb {
+@@ -153,12 +156,33 @@ pub fn new(
+         backend: Arc<dyn KvBackend>,
+         prefix: impl Into<Vec<u8>>,
+         cache: Arc<NodeCache>,
++    ) -> Arc<Self> {
++        Self::with_verification(backend, prefix, cache, false)
++    }
++
++    /// Like [`Self::new`]; with `verify`, every node read from the backend
++    /// is checked against the hash its parent (or the root record) commits
++    /// to before it is used, so a backend that is only trusted up to the
++    /// root hash (a zkVM witness) cannot change what the tree reads.
++    ///
++    /// A loaded node's hash is recomputed from its contents. A child
++    /// reference read without loading the child (the sibling of a path
++    /// node) also has its height and size checked, by recomputing its hash
++    /// from the hashes of its own children, which costs one extra level of
++    /// node reads.
++    #[must_use]
++    pub fn with_verification(
++        backend: Arc<dyn KvBackend>,
++        prefix: impl Into<Vec<u8>>,
++        cache: Arc<NodeCache>,
++        verify: bool,
+     ) -> Arc<Self> {
+         Arc::new(Self {
+             backend,
+             prefix: prefix.into(),
+             cache,
+             id: NEXT_DB_ID.fetch_add(1, Ordering::Relaxed),
++            verify,
+         })
+     }
+ 
+@@ -217,11 +241,15 @@ pub(crate) fn orphan_key(&self, to: Version, nk: NodeKey) -> Vec<u8> {
+     pub(crate) fn load(&self, r: &StoredRef) -> Result<Arc<Node>> {
+         let cache_key = (self.id, r.nk);
+         let decode = |bytes: &[u8]| decode_node(bytes, r, |nk| self.child_ref(nk));
+-        let node = Arc::new(match self.cache.get(&cache_key) {
++        let node = match self.cache.get(&cache_key) {
+             Some(CachedNode::Decoded(node)) => return Ok(node),
+             Some(CachedNode::Encoded(node)) => decode(&node.bytes)?,
+             None => decode(&self.node_bytes(r.nk)?)?,
+-        });
++        };
++        if self.verify && node.recompute_hash(r.nk.version) != r.hash {
++            return Err(Error::Corrupt("node hash does not match its contents"));
++        }
++        let node = Arc::new(node);
+         self.cache
+             .put(cache_key, CachedNode::Decoded(Arc::clone(&node)));
+         Ok(node)
+@@ -250,6 +278,9 @@ fn child_ref(&self, nk: NodeKey) -> Result<StoredRef> {
+             None => {
+                 let bytes = self.node_bytes(nk)?;
+                 let reference = read_ref(&bytes, nk)?;
++                if self.verify {
++                    self.verify_ref(&bytes, &reference)?;
++                }
+                 self.cache.put(
+                     key,
+                     CachedNode::Encoded(Arc::new(EncodedNode { reference, bytes })),
+@@ -260,6 +291,29 @@ fn child_ref(&self, nk: NodeKey) -> Result<StoredRef> {
+     }
+ 
+     /// Queues a node write and warms the cache with it.
++    /// Checks a reference read from a node's bytes without loading the
++    /// node: an inner node's stored hash must be the hash of its height,
++    /// size, version and its children's hashes. Leaf and legacy references
++    /// are already computed from their contents by [`read_ref`].
++    fn verify_ref(&self, bytes: &[u8], reference: &StoredRef) -> Result<()> {
++        let Some((left, right)) = inner_child_keys(bytes)? else {
++            return Ok(());
++        };
++        let left = read_ref(&self.node_bytes(left)?, left)?;
++        let right = read_ref(&self.node_bytes(right)?, right)?;
++        let hash = inner_hash(
++            i64::from(reference.height),
++            reference.size,
++            reference.nk.version,
++            left.hash,
++            right.hash,
++        );
++        if hash != reference.hash {
++            return Err(Error::Corrupt("node hash does not match its contents"));
++        }
++        Ok(())
++    }
++
+     pub(crate) fn put_node(
+         &self,
+         batch: &mut WriteBatch,
+diff --git a/crates/tier-2-state-and-store/iavl/tests/verified_loads.rs b/crates/tier-2-state-and-store/iavl/tests/verified_loads.rs
+new file mode 100644
+index 0000000..4cf1d6c
+--- /dev/null
++++ b/crates/tier-2-state-and-store/iavl/tests/verified_loads.rs
+@@ -0,0 +1,86 @@
++//! `NodeDb::with_verification`: nodes a backend returns are checked
++//! against the hashes their parents commit to.
++
++#![allow(clippy::unwrap_used, clippy::expect_used)]
++
++use std::sync::Arc;
++
++use iavl::{NodeCache, NodeDb, Tree};
++use kvdb::{KvBackend, MemBackend, WriteBatch};
++
++fn committed_tree() -> (Arc<MemBackend>, [u8; 32]) {
++    let backend = Arc::new(MemBackend::new());
++    let mut tree = Tree::open(NodeDb::new(
++        Arc::clone(&backend) as Arc<dyn KvBackend>,
++        b"t/".to_vec(),
++        NodeCache::new(16),
++    ))
++    .unwrap();
++    for i in 0u32..64 {
++        tree.set(format!("key-{i:03}").into_bytes(), i.to_be_bytes().to_vec())
++            .unwrap();
++    }
++    let root = tree.save_version().unwrap().root_hash;
++    (backend, root)
++}
++
++fn reopen(backend: &Arc<MemBackend>, verify: bool) -> Tree {
++    Tree::open(NodeDb::with_verification(
++        Arc::clone(backend) as Arc<dyn KvBackend>,
++        b"t/".to_vec(),
++        NodeCache::new(16),
++        verify,
++    ))
++    .unwrap()
++}
++
++/// Rewrites the first stored node whose encoding starts with `tag`.
++fn tamper(backend: &MemBackend, tag: u8, edit: impl Fn(&mut Vec<u8>)) {
++    let (key, mut value) = backend
++        .prefix_range(b"t/n", false)
++        .unwrap()
++        .map(Result::unwrap)
++        .find(|(_, value)| value.first() == Some(&tag))
++        .unwrap();
++    edit(&mut value);
++    let mut batch = WriteBatch::new();
++    batch.put(key, value);
++    backend.write(batch).unwrap();
++}
++
++fn read_all(tree: &Tree) -> iavl::Result<Vec<Option<Vec<u8>>>> {
++    (0u32..64)
++        .map(|i| tree.get(format!("key-{i:03}").as_bytes()))
++        .collect()
++}
++
++#[test]
++fn verified_reads_match_unverified_reads() {
++    let (backend, root) = committed_tree();
++    let verified = reopen(&backend, true);
++    assert_eq!(verified.root_hash(), root);
++    assert_eq!(
++        read_all(&verified).unwrap(),
++        read_all(&reopen(&backend, false)).unwrap()
++    );
++}
++
++#[test]
++fn tampered_leaf_value_is_rejected() {
++    let (backend, _) = committed_tree();
++    tamper(&backend, 0, |value| {
++        let last = value.len() - 1;
++        value[last] ^= 1;
++    });
++    assert!(read_all(&reopen(&backend, false)).is_ok());
++    assert!(read_all(&reopen(&backend, true)).is_err());
++}
++
++#[test]
++fn tampered_inner_size_is_rejected() {
++    let (backend, _) = committed_tree();
++    // inner = 0x02 | height | uvarint size | ...: a size below 128 is one
++    // byte, so the record stays well formed.
++    tamper(&backend, 2, |value| value[2] ^= 1);
++    assert!(read_all(&reopen(&backend, true)).is_err());
++}
+diff --git a/crates/tier-2-state-and-store/multistore/examples/store_bench.rs b/crates/tier-2-state-and-store/multistore/examples/store_bench.rs
+index 7be7141..83ba6d3 100644
+--- a/crates/tier-2-state-and-store/multistore/examples/store_bench.rs
++++ b/crates/tier-2-state-and-store/multistore/examples/store_bench.rs
+@@ -49,6 +49,7 @@ fn main() -> anyhow::Result<()> {
+         StoreOptions {
+             pruning,
+             node_cache_size: cache,
++            ..Default::default()
+         },
+     );
+     store.mount_store("bank", StoreKind::Iavl)?;
+@@ -92,6 +93,7 @@ fn main() -> anyhow::Result<()> {
+         StoreOptions {
+             pruning,
+             node_cache_size: cache,
++            ..Default::default()
+         },
+     );
+     reopened.mount_store("bank", StoreKind::Iavl)?;
+diff --git a/crates/tier-2-state-and-store/multistore/examples/store_bench_mainnet.rs b/crates/tier-2-state-and-store/multistore/examples/store_bench_mainnet.rs
+index e4e5b6b..27dec26 100644
+--- a/crates/tier-2-state-and-store/multistore/examples/store_bench_mainnet.rs
++++ b/crates/tier-2-state-and-store/multistore/examples/store_bench_mainnet.rs
+@@ -219,6 +219,7 @@ fn open_store(cfg: &Config, db: Arc<dyn KvBackend>) -> anyhow::Result<Store> {
+         StoreOptions {
+             pruning: cfg.pruning,
+             node_cache_size: cfg.cache_nodes,
++            ..Default::default()
+         },
+     );
+     for name in STORES {
+diff --git a/crates/tier-2-state-and-store/multistore/src/lib.rs b/crates/tier-2-state-and-store/multistore/src/lib.rs
+index e9ce14f..4ab31ad 100644
+--- a/crates/tier-2-state-and-store/multistore/src/lib.rs
++++ b/crates/tier-2-state-and-store/multistore/src/lib.rs
+@@ -226,6 +226,10 @@ pub struct StoreOptions {
+     /// Decoded IAVL nodes cached across all stores (roughly 200–300 B of
+     /// memory each).
+     pub node_cache_size: usize,
++    /// Check every IAVL node read from the backend against the hash its
++    /// parent commits to (`iavl::NodeDb::with_verification`): for a
++    /// backend trusted only up to the app hash, such as a zkVM witness.
++    pub verify_nodes: bool,
+ }
+ 
+ impl Default for StoreOptions {
+@@ -233,6 +237,7 @@ fn default() -> Self {
+         Self {
+             pruning: PruningOptions::validator(),
+             node_cache_size: 1_000_000,
++            verify_nodes: false,
+         }
+     }
+ }
+@@ -272,6 +277,7 @@ pub struct Store {
+     history: BTreeMap<Version, CommitInfo>,
+     db: Option<Arc<dyn KvBackend>>,
+     cache: Arc<NodeCache>,
++    verify_nodes: bool,
+     pruning: PruningOptions,
+     /// Metadata staged for the next commit batch (storage) or kept (memory).
+     metadata: BTreeMap<Vec<u8>, Vec<u8>>,
+@@ -324,6 +330,7 @@ pub fn new() -> Self {
+             history: BTreeMap::new(),
+             db: None,
+             cache: NodeCache::new(1),
++            verify_nodes: false,
+             pruning: PruningOptions::latest_only(),
+             metadata: BTreeMap::new(),
+             pending_metadata: Vec::new(),
+@@ -352,6 +359,7 @@ pub fn open(db: Arc<dyn KvBackend>, options: StoreOptions) -> Self {
+         Self {
+             db: Some(db),
+             cache: NodeCache::new(options.node_cache_size),
++            verify_nodes: options.verify_nodes,
+             pruning: options.pruning,
+             ..Self::new()
+         }
+@@ -384,7 +392,12 @@ fn new_kv_store(&self, name: &str) -> Result<KvStore> {
+         match &self.db {
+             None => Ok(KvStore::with_initial_version(self.initial_version)?),
+             Some(db) => {
+-                let ndb = NodeDb::new(Arc::clone(db), store_prefix(name), Arc::clone(&self.cache));
++                let ndb = NodeDb::with_verification(
++                    Arc::clone(db),
++                    store_prefix(name),
++                    Arc::clone(&self.cache),
++                    self.verify_nodes,
++                );
+                 let mut tree = iavl::Tree::open(ndb)?;
+                 tree.set_initial_version(self.initial_version)?;
+                 Ok(KvStore::from_tree(tree))
+@@ -764,6 +777,7 @@ pub fn view_at(&self, version: Version) -> Result<Store> {
+             history: BTreeMap::new(),
+             db: self.db.clone(),
+             cache: Arc::clone(&self.cache),
++            verify_nodes: self.verify_nodes,
+             pruning: PruningOptions::nothing(),
+             metadata: BTreeMap::new(),
+             pending_metadata: Vec::new(),
+@@ -1573,6 +1587,7 @@ fn pinned_version_survives_pruning_until_unpinned() -> Result<()> {
+             StoreOptions {
+                 pruning: PruningOptions::latest_only(),
+                 node_cache_size: 16,
++                ..Default::default()
+             },
+         );
+         store.mount_store("acc", StoreKind::Iavl)?;
+diff --git a/crates/tier-2-state-and-store/multistore/tests/persistence.rs b/crates/tier-2-state-and-store/multistore/tests/persistence.rs
+index 61591b4..9e95c35 100644
+--- a/crates/tier-2-state-and-store/multistore/tests/persistence.rs
++++ b/crates/tier-2-state-and-store/multistore/tests/persistence.rs
+@@ -46,6 +46,7 @@ fn open(db: Arc<dyn KvBackend>, pruning: PruningOptions) -> Store {
+         StoreOptions {
+             pruning,
+             node_cache_size: 64,
++            ..Default::default()
+         },
+     ))
+ }
+diff --git a/crates/tier-2-state-and-store/snapshots/src/lib.rs b/crates/tier-2-state-and-store/snapshots/src/lib.rs
+index 9c91592..611462c 100644
+--- a/crates/tier-2-state-and-store/snapshots/src/lib.rs
++++ b/crates/tier-2-state-and-store/snapshots/src/lib.rs
+@@ -1117,6 +1117,7 @@ fn store(db: Arc<dyn kvdb::KvBackend>) -> multistore::Store {
+             multistore::StoreOptions {
+                 pruning: multistore::PruningOptions::nothing(),
+                 node_cache_size: 128,
++                ..Default::default()
+             },
+         );
+         for name in ["acc", "bank", "zempty"] {
+diff --git a/crates/tier-4-runtime/abci-server/Cargo.toml b/crates/tier-4-runtime/abci-server/Cargo.toml
+index d18b589..2db626f 100644
+--- a/crates/tier-4-runtime/abci-server/Cargo.toml
++++ b/crates/tier-4-runtime/abci-server/Cargo.toml
+@@ -17,8 +17,10 @@ anyhow.workspace = true
+ hex = "0.4"
+ celestia-core-proto = { path = "../../tier-1-protocol-types/celestia-core-proto" }
+ prost = "0.13"
+-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "fs", "process", "time"] }
+ tracing = "0.1"
+ 
++[target.'cfg(not(target_os = "zkvm"))'.dependencies]
++tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "fs", "process", "time"] }
++
+ [dev-dependencies]
+ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "time"] }
+diff --git a/crates/tier-4-runtime/abci-server/src/lib.rs b/crates/tier-4-runtime/abci-server/src/lib.rs
+index 45411c1..163926a 100644
+--- a/crates/tier-4-runtime/abci-server/src/lib.rs
++++ b/crates/tier-4-runtime/abci-server/src/lib.rs
+@@ -5,8 +5,11 @@
+ //! - [`record`]: the capture format written by the `abci-recorder` proxy,
+ //!   used to build differential fixtures from a Go `celestia-appd`.
+ 
++#[cfg(not(target_os = "zkvm"))]
+ pub mod codec;
+ pub mod record;
+ pub mod server;
+ 
+-pub use server::{Application, serve};
++pub use server::Application;
++#[cfg(not(target_os = "zkvm"))]
++pub use server::serve;
+diff --git a/crates/tier-4-runtime/abci-server/src/server.rs b/crates/tier-4-runtime/abci-server/src/server.rs
+index 1ccb11e..8303043 100644
+--- a/crates/tier-4-runtime/abci-server/src/server.rs
++++ b/crates/tier-4-runtime/abci-server/src/server.rs
+@@ -5,16 +5,10 @@
+ //! answered strictly in order. The application decides how to synchronize
+ //! state shared across connections.
+ 
+-use std::sync::Arc;
++use celestia_core_proto::abci::{request, response};
+ 
+-use celestia_core_proto::abci::{
+-    Request, Response, ResponseException, ResponseFlush, request, response,
+-};
+-use prost::Message;
+-use tokio::io::{AsyncWriteExt, BufReader, BufWriter};
+-use tokio::net::{TcpListener, TcpStream};
+-
+-use crate::codec::{read_frame, write_frame};
++#[cfg(not(target_os = "zkvm"))]
++pub use net::serve;
+ 
+ /// An ABCI application. `handle` is called for every request except
+ /// `Flush`, which the server answers itself.
+@@ -30,213 +24,236 @@ fn handle_envelope(&self, request: request::Value) -> Option<response::Value> {
+     }
+ }
+ 
+-/// Serves `app` on `listener` until the listener fails.
+-pub async fn serve<A: Application>(listener: TcpListener, app: Arc<A>) -> anyhow::Result<()> {
+-    loop {
+-        let (stream, peer) = listener.accept().await?;
+-        tracing::info!(%peer, "abci connection");
+-        let app = Arc::clone(&app);
+-        tokio::spawn(async move {
+-            if let Err(err) = serve_conn(stream, app).await {
+-                tracing::warn!(%peer, %err, "abci connection closed with error");
+-            }
+-        });
++#[cfg(not(target_os = "zkvm"))]
++mod net {
++    use std::sync::Arc;
++
++    use celestia_core_proto::abci::{
++        Request, Response, ResponseException, ResponseFlush, request, response,
++    };
++    use prost::Message;
++    use tokio::io::{AsyncWriteExt, BufReader, BufWriter};
++    use tokio::net::{TcpListener, TcpStream};
++
++    use super::Application;
++    use crate::codec::{read_frame, write_frame};
++
++    /// Serves `app` on `listener` until the listener fails.
++    pub async fn serve<A: Application>(listener: TcpListener, app: Arc<A>) -> anyhow::Result<()> {
++        loop {
++            let (stream, peer) = listener.accept().await?;
++            tracing::info!(%peer, "abci connection");
++            let app = Arc::clone(&app);
++            tokio::spawn(async move {
++                if let Err(err) = serve_conn(stream, app).await {
++                    tracing::warn!(%peer, %err, "abci connection closed with error");
++                }
++            });
++        }
+     }
+-}
+ 
+-async fn serve_conn<A: Application>(stream: TcpStream, app: Arc<A>) -> anyhow::Result<()> {
+-    stream.set_nodelay(true)?;
+-    let (r, w) = stream.into_split();
+-    let mut r = BufReader::new(r);
+-    let mut w = BufWriter::new(w);
+-    while let Some(frame) = read_frame(&mut r).await? {
+-        let req = Request::decode(frame.as_slice())?;
+-        let (value, flush) = match req.value {
+-            Some(request::Value::Flush(_)) => {
+-                (Some(response::Value::Flush(ResponseFlush {})), true)
+-            }
+-            Some(v) => {
+-                let app = Arc::clone(&app);
+-                (
+-                    tokio::task::spawn_blocking(move || app.handle_envelope(v)).await?,
+-                    false,
+-                )
++    pub(crate) async fn serve_conn<A: Application>(
++        stream: TcpStream,
++        app: Arc<A>,
++    ) -> anyhow::Result<()> {
++        stream.set_nodelay(true)?;
++        let (r, w) = stream.into_split();
++        let mut r = BufReader::new(r);
++        let mut w = BufWriter::new(w);
++        while let Some(frame) = read_frame(&mut r).await? {
++            let req = Request::decode(frame.as_slice())?;
++            let (value, flush) = match req.value {
++                Some(request::Value::Flush(_)) => {
++                    (Some(response::Value::Flush(ResponseFlush {})), true)
++                }
++                Some(v) => {
++                    let app = Arc::clone(&app);
++                    (
++                        tokio::task::spawn_blocking(move || app.handle_envelope(v)).await?,
++                        false,
++                    )
++                }
++                None => (
++                    Some(response::Value::Exception(ResponseException {
++                        error: "empty request".into(),
++                    })),
++                    true,
++                ),
++            };
++            let resp = Response { value };
++            write_frame(&mut w, &resp.encode_to_vec()).await?;
++            if flush {
++                w.flush().await?;
+             }
+-            None => (
+-                Some(response::Value::Exception(ResponseException {
+-                    error: "empty request".into(),
+-                })),
+-                true,
+-            ),
+-        };
+-        let resp = Response { value };
+-        write_frame(&mut w, &resp.encode_to_vec()).await?;
+-        if flush {
+-            w.flush().await?;
+         }
++        w.flush().await?;
++        Ok(())
+     }
+-    w.flush().await?;
+-    Ok(())
+-}
+ 
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    use celestia_core_proto::abci::{RequestEcho, RequestFlush, ResponseEcho};
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++        use celestia_core_proto::abci::{RequestEcho, RequestFlush, ResponseEcho};
+ 
+-    struct Echo;
+-    impl Application for Echo {
+-        fn handle(&self, request: request::Value) -> response::Value {
+-            match request {
+-                request::Value::Echo(e) => {
+-                    response::Value::Echo(ResponseEcho { message: e.message })
++        struct Echo;
++        impl Application for Echo {
++            fn handle(&self, request: request::Value) -> response::Value {
++                match request {
++                    request::Value::Echo(e) => {
++                        response::Value::Echo(ResponseEcho { message: e.message })
++                    }
++                    _ => response::Value::Exception(ResponseException {
++                        error: "unsupported".into(),
++                    }),
+                 }
+-                _ => response::Value::Exception(ResponseException {
+-                    error: "unsupported".into(),
+-                }),
+             }
+         }
+-    }
+ 
+-    #[tokio::test]
+-    async fn echo_and_flush() -> anyhow::Result<()> {
+-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+-        let addr = listener.local_addr()?;
+-        tokio::spawn(serve(listener, Arc::new(Echo)));
+-        let mut s = TcpStream::connect(addr).await?;
+-        for v in [
+-            request::Value::Echo(RequestEcho {
+-                message: "a".into(),
+-            }),
+-            request::Value::Flush(RequestFlush {}),
+-        ] {
+-            write_frame(&mut s, &Request { value: Some(v) }.encode_to_vec()).await?;
++        #[tokio::test]
++        async fn echo_and_flush() -> anyhow::Result<()> {
++            let listener = TcpListener::bind("127.0.0.1:0").await?;
++            let addr = listener.local_addr()?;
++            tokio::spawn(serve(listener, Arc::new(Echo)));
++            let mut s = TcpStream::connect(addr).await?;
++            for v in [
++                request::Value::Echo(RequestEcho {
++                    message: "a".into(),
++                }),
++                request::Value::Flush(RequestFlush {}),
++            ] {
++                write_frame(&mut s, &Request { value: Some(v) }.encode_to_vec()).await?;
++            }
++            let a = Response::decode(read_frame(&mut s).await?.unwrap_or_default().as_slice())?;
++            assert_eq!(
++                a.value,
++                Some(response::Value::Echo(ResponseEcho {
++                    message: "a".into()
++                }))
++            );
++            let b = Response::decode(read_frame(&mut s).await?.unwrap_or_default().as_slice())?;
++            assert_eq!(b.value, Some(response::Value::Flush(ResponseFlush {})));
++            Ok(())
+         }
+-        let a = Response::decode(read_frame(&mut s).await?.unwrap_or_default().as_slice())?;
+-        assert_eq!(
+-            a.value,
+-            Some(response::Value::Echo(ResponseEcho {
+-                message: "a".into()
+-            }))
+-        );
+-        let b = Response::decode(read_frame(&mut s).await?.unwrap_or_default().as_slice())?;
+-        assert_eq!(b.value, Some(response::Value::Flush(ResponseFlush {})));
+-        Ok(())
+-    }
+ 
+-    #[tokio::test]
+-    async fn malformed_connections_do_not_stop_other_clients() -> anyhow::Result<()> {
+-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+-        let addr = listener.local_addr()?;
+-        let server = tokio::spawn(serve(listener, Arc::new(Echo)));
+-        // A framing overflow and an invalid protobuf request must each close
+-        // only their own connection, without dispatching a partial request.
+-        for bytes in [vec![0xff; 10], vec![1, 0xff]] {
+-            let mut client = TcpStream::connect(addr).await?;
+-            client.write_all(&bytes).await?;
+-            client.shutdown().await?;
++        #[tokio::test]
++        async fn malformed_connections_do_not_stop_other_clients() -> anyhow::Result<()> {
++            let listener = TcpListener::bind("127.0.0.1:0").await?;
++            let addr = listener.local_addr()?;
++            let server = tokio::spawn(serve(listener, Arc::new(Echo)));
++            // A framing overflow and an invalid protobuf request must each close
++            // only their own connection, without dispatching a partial request.
++            for bytes in [vec![0xff; 10], vec![1, 0xff]] {
++                let mut client = TcpStream::connect(addr).await?;
++                client.write_all(&bytes).await?;
++                client.shutdown().await?;
++                let frame = tokio::time::timeout(
++                    std::time::Duration::from_secs(5),
++                    read_frame(&mut client),
++                )
++                .await??;
++                assert_eq!(frame, None);
++            }
++            let mut healthy = TcpStream::connect(addr).await?;
++            write_frame(
++                &mut healthy,
++                &Request {
++                    value: Some(request::Value::Flush(RequestFlush {})),
++                }
++                .encode_to_vec(),
++            )
++            .await?;
+             let frame =
+-                tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client))
+-                    .await??;
+-            assert_eq!(frame, None);
++                tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut healthy))
++                    .await??
++                    .expect("healthy client receives a response");
++            assert_eq!(
++                Response::decode(frame.as_slice())?.value,
++                Some(response::Value::Flush(ResponseFlush {}))
++            );
++            server.abort();
++            Ok(())
+         }
+-        let mut healthy = TcpStream::connect(addr).await?;
+-        write_frame(
+-            &mut healthy,
+-            &Request {
+-                value: Some(request::Value::Flush(RequestFlush {})),
++
++        #[tokio::test]
++        async fn half_close_flushes_pending_responses_in_order() -> anyhow::Result<()> {
++            let listener = TcpListener::bind("127.0.0.1:0").await?;
++            let mut client = TcpStream::connect(listener.local_addr()?).await?;
++            let (stream, _) = listener.accept().await?;
++            let connection = tokio::spawn(serve_conn(stream, Arc::new(Echo)));
++            for message in ["first", "second"] {
++                write_frame(
++                    &mut client,
++                    &Request {
++                        value: Some(request::Value::Echo(RequestEcho {
++                            message: message.into(),
++                        })),
++                    }
++                    .encode_to_vec(),
++                )
++                .await?;
+             }
+-            .encode_to_vec(),
+-        )
+-        .await?;
+-        let frame =
+-            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut healthy))
++            // No Flush request: EOF on the read half must drain buffered replies.
++            client.shutdown().await?;
++            for message in ["first", "second"] {
++                let frame = tokio::time::timeout(
++                    std::time::Duration::from_secs(5),
++                    read_frame(&mut client),
++                )
+                 .await??
+-                .expect("healthy client receives a response");
+-        assert_eq!(
+-            Response::decode(frame.as_slice())?.value,
+-            Some(response::Value::Flush(ResponseFlush {}))
+-        );
+-        server.abort();
+-        Ok(())
+-    }
++                .expect("buffered reply survives half-close");
++                assert_eq!(
++                    Response::decode(frame.as_slice())?.value,
++                    Some(response::Value::Echo(ResponseEcho {
++                        message: message.into(),
++                    }))
++                );
++            }
++            assert_eq!(read_frame(&mut client).await?, None);
++            connection.await??;
++            Ok(())
++        }
+ 
+-    #[tokio::test]
+-    async fn half_close_flushes_pending_responses_in_order() -> anyhow::Result<()> {
+-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+-        let mut client = TcpStream::connect(listener.local_addr()?).await?;
+-        let (stream, _) = listener.accept().await?;
+-        let connection = tokio::spawn(serve_conn(stream, Arc::new(Echo)));
+-        for message in ["first", "second"] {
++        #[tokio::test]
++        async fn empty_request_flushes_exception_without_closing_connection() -> anyhow::Result<()>
++        {
++            let listener = TcpListener::bind("127.0.0.1:0").await?;
++            let mut client = TcpStream::connect(listener.local_addr()?).await?;
++            let (stream, _) = listener.accept().await?;
++            let connection = tokio::spawn(serve_conn(stream, Arc::new(Echo)));
++            write_frame(&mut client, &Request { value: None }.encode_to_vec()).await?;
++            let frame =
++                tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client))
++                    .await??
++                    .expect("exception is flushed immediately");
++            assert_eq!(
++                Response::decode(frame.as_slice())?.value,
++                Some(response::Value::Exception(ResponseException {
++                    error: "empty request".into(),
++                }))
++            );
+             write_frame(
+                 &mut client,
+                 &Request {
+                     value: Some(request::Value::Echo(RequestEcho {
+-                        message: message.into(),
++                        message: "still connected".into(),
+                     })),
+                 }
+                 .encode_to_vec(),
+             )
+             .await?;
+-        }
+-        // No Flush request: EOF on the read half must drain buffered replies.
+-        client.shutdown().await?;
+-        for message in ["first", "second"] {
++            client.shutdown().await?;
+             let frame =
+                 tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client))
+                     .await??
+-                    .expect("buffered reply survives half-close");
++                    .expect("connection accepts another request");
+             assert_eq!(
+                 Response::decode(frame.as_slice())?.value,
+                 Some(response::Value::Echo(ResponseEcho {
+-                    message: message.into(),
++                    message: "still connected".into(),
+                 }))
+             );
++            connection.await??;
++            Ok(())
+         }
+-        assert_eq!(read_frame(&mut client).await?, None);
+-        connection.await??;
+-        Ok(())
+-    }
+-
+-    #[tokio::test]
+-    async fn empty_request_flushes_exception_without_closing_connection() -> anyhow::Result<()> {
+-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+-        let mut client = TcpStream::connect(listener.local_addr()?).await?;
+-        let (stream, _) = listener.accept().await?;
+-        let connection = tokio::spawn(serve_conn(stream, Arc::new(Echo)));
+-        write_frame(&mut client, &Request { value: None }.encode_to_vec()).await?;
+-        let frame =
+-            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client))
+-                .await??
+-                .expect("exception is flushed immediately");
+-        assert_eq!(
+-            Response::decode(frame.as_slice())?.value,
+-            Some(response::Value::Exception(ResponseException {
+-                error: "empty request".into(),
+-            }))
+-        );
+-        write_frame(
+-            &mut client,
+-            &Request {
+-                value: Some(request::Value::Echo(RequestEcho {
+-                    message: "still connected".into(),
+-                })),
+-            }
+-            .encode_to_vec(),
+-        )
+-        .await?;
+-        client.shutdown().await?;
+-        let frame =
+-            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut client))
+-                .await??
+-                .expect("connection accepts another request");
+-        assert_eq!(
+-            Response::decode(frame.as_slice())?.value,
+-            Some(response::Value::Echo(ResponseEcho {
+-                message: "still connected".into(),
+-            }))
+-        );
+-        connection.await??;
+-        Ok(())
+     }
+ }
+-- 
+2.56.0
+

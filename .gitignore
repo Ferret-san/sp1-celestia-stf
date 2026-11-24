@@ -1,0 +1,6 @@
+/target
+/celestia-rs
+/contracts/out
+/contracts/cache
+*.bin
+.env

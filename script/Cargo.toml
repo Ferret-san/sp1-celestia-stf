@@ -1,0 +1,36 @@
+[package]
+name = "celestia-stf-script"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+default-run = "devnet"
+
+[[bin]]
+name = "devnet"
+path = "src/bin/devnet.rs"
+
+[[bin]]
+name = "vkey"
+path = "src/bin/vkey.rs"
+
+[dependencies]
+alloy-sol-types.workspace = true
+anyhow.workspace = true
+app.workspace = true
+celestia-proto.workspace = true
+celestia-stf-primitives.workspace = true
+clap.workspace = true
+ctypes.workspace = true
+devnet-conformance.workspace = true
+hex.workspace = true
+kvdb.workspace = true
+multistore.workspace = true
+prost.workspace = true
+serde.workspace = true
+sp1-sdk.workspace = true
+txdecode.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+sp1-build.workspace = true

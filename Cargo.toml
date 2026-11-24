@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["primitives", "program", "script"]
+exclude = ["celestia-rs"]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/celestiaorg/sp1-celestia-stf"
+
+[workspace.dependencies]
+celestia-stf-primitives = { path = "primitives" }
+
+# celestia-rs, checked out and patched by scripts/celestia-rs.sh.
+app = { path = "celestia-rs/crates/tier-4-runtime/app", default-features = false }
+celestia-proto = { path = "celestia-rs/crates/tier-1-protocol-types/celestia-proto" }
+ctypes = { path = "celestia-rs/crates/tier-1-protocol-types/ctypes" }
+devnet-conformance = { path = "celestia-rs/crates/devnet-conformance" }
+hash = { path = "celestia-rs/crates/tier-0-primitives/hash" }
+kvdb = { path = "celestia-rs/crates/tier-2-state-and-store/kvdb", default-features = false }
+txdecode = { path = "celestia-rs/crates/tier-3-app-modules/txdecode" }
+multistore = { path = "celestia-rs/crates/tier-2-state-and-store/multistore", default-features = false }
+
+alloy-sol-types = "1.7"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+prost = "0.13"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+sp1-build = "6.10.0"
+sp1-sdk = "6.10.0"
+sp1-zkvm = "6.10.0"
+
+[patch.crates-io]
+k256 = { git = "https://github.com/sp1-patches/elliptic-curves", tag = "patch-k256-13.4-sp1-6.10.0" }
+sha2-v0-10-8 = { git = "https://github.com/sp1-patches/RustCrypto-hashes", package = "sha2", tag = "patch-sha2-0.10.8-sp1-6.10.0" }
+curve25519-dalek-ng = { git = "https://github.com/sp1-patches/curve25519-dalek-ng", tag = "patch-4.1.1-sp1-6.10.0" }

@@ -1,0 +1,19 @@
+[package]
+name = "celestia-stf-primitives"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Inputs, outputs and the stateless Celestia state transition shared by the SP1 program and the host."
+
+[dependencies]
+alloy-sol-types.workspace = true
+app.workspace = true
+celestia-proto.workspace = true
+ctypes.workspace = true
+hash.workspace = true
+kvdb.workspace = true
+multistore.workspace = true
+prost.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+txdecode.workspace = true

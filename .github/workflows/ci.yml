@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: sudo apt-get install -y protobuf-compiler
+      - name: Install SP1
+        run: |
+          curl -L https://sp1up.succinct.xyz | bash
+          ~/.sp1/bin/sp1up
+          echo "$HOME/.sp1/bin" >> "$GITHUB_PATH"
+      - run: scripts/celestia-rs.sh
+      - run: cargo fmt -p celestia-stf-primitives -p celestia-stf-script -p celestia-stf-program --check
+      - run: cargo test --release -p celestia-stf-script
+      - run: cargo run --release --bin devnet -- --scenario blob --start 10 --end 11 --mode execute
+
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: forge fmt --check && forge test
+        working-directory: contracts
