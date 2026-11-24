@@ -5,8 +5,8 @@ exclude = ["celestia-rs"]
 
 [workspace.package]
 edition = "2024"
-license = "Apache-2.0 OR MIT"
-repository = "https://github.com/celestiaorg/sp1-celestia-stf"
+license = "MIT"
+repository = "https://github.com/Ferret-san/sp1-celestia-stf"
 
 [workspace.dependencies]
 celestia-stf-primitives = { path = "primitives" }
